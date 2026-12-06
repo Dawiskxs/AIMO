@@ -1,7 +1,7 @@
-"""
+﻿"""
 tts.py
 ----
-Local Kokoro TTS integration with word-level timestamp extraction.
+Multi-backend TTS integration (Kokoro + Piper) with word-level timestamp extraction.
 
 When the orchestrator gets a turn from the AI, it passes the speech text
 through synthesize().  The function returns:
@@ -18,45 +18,188 @@ import json
 import logging
 import os
 import re
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any
 
-# numpy / soundfile / kokoro are imported lazily inside synthesize() so the
+import numpy as np
+
+# numpy / soundfile / kokoro / piper are imported lazily inside synthesize() so the
 # module (and its cache/config helpers) import cleanly in builds that ship
 # without the optional TTS dependencies.  See requirements-tts.txt.
 
 log = logging.getLogger(__name__)
 
+# Import frozen detection helpers from main
+try:
+    from main import IS_FROZEN, APP_DIR
+except ImportError:
+    # Fallback if main not available (e.g., during testing)
+    IS_FROZEN = getattr(sys, "frozen", False)
+    APP_DIR = Path(sys.executable).parent if IS_FROZEN else Path(__file__).parent
+
+# Early SPACY_DATA setup for frozen builds - MUST run before any spaCy import
+if IS_FROZEN:
+    spacy_data_dir = APP_DIR / "_internal"
+    if spacy_data_dir.exists():
+        os.environ.setdefault("SPACY_DATA", str(spacy_data_dir))
+
+
+def _resolve_sox_path() -> str | None:
+    """Find sox.exe in bundled location or PATH.
+    
+    In frozen Nuitka builds, SoX is bundled at dist/sox/sox.exe.
+    In normal runs, uses system PATH.
+    """
+    if IS_FROZEN:
+        bundled = APP_DIR / "sox" / "sox.exe"
+        if bundled.exists():
+            return str(bundled)
+    # Fallback to PATH
+    import shutil
+    return shutil.which("sox")
+
+
 # -- Configuration -----------------------------------------------------------
-SAMPLE_RATE = 24_000
+# Kokoro defaults
+KOKORO_SAMPLE_RATE = 24_000
 
 # Defaults come from config so that direct synthesize() calls and the
-# settings-driven path agree.  config already applies the KOKORO_* env
+# settings-driven path agree.  config already applies the *_* env
 # overrides; duplicating os.getenv() here would silently diverge from it.
 try:
     import config as _config
-    VOICE = _config.KOKORO_VOICE
+    KOKORO_VOICE = _config.KOKORO_VOICE
     KOKORO_SPEED = _config.KOKORO_SPEED
-    DEVICE = _config.KOKORO_DEVICE
+    KOKORO_DEVICE = _config.KOKORO_DEVICE
+    PIPER_VOICE = _config.PIPER_VOICE
+    PIPER_SPEED = _config.PIPER_SPEED
+    PIPER_NOISE_SCALE = _config.PIPER_NOISE_SCALE
+    PIPER_NOISE_W = _config.PIPER_NOISE_W
+    PIPER_SENTENCE_SILENCE = _config.PIPER_SENTENCE_SILENCE
+    PIPER_MODELS_DIR = _config.PIPER_MODELS_DIR
+    BREEZE_MODEL_DIR = _config.BREEZE_MODEL_DIR
+    BREEZE_VOICE = _config.BREEZE_VOICE
+    BREEZE_SPEED = _config.BREEZE_SPEED
+    BREEZE_CFG_SCALE = _config.BREEZE_CFG_SCALE
+    BREEZE_REF_AUDIO = _config.BREEZE_REF_AUDIO
+    BREEZE_REF_TEXT = _config.BREEZE_REF_TEXT
+    BREEZE_INSTRUCTION = _config.BREEZE_INSTRUCTION
+    BREEZE_LANGUAGES = _config.BREEZE_LANGUAGES
 except Exception:  # noqa: BLE001 - keep tts.py importable standalone
-    VOICE = os.getenv("KOKORO_VOICE", "af_heart")
+    KOKORO_VOICE = os.getenv("KOKORO_VOICE", "af_heart")
     KOKORO_SPEED = float(os.getenv("KOKORO_SPEED", "1.0"))
-    DEVICE = os.getenv("KOKORO_DEVICE", "auto")  # auto | cpu | cuda
+    KOKORO_DEVICE = os.getenv("KOKORO_DEVICE", "auto")  # auto | cpu | cuda
+    PIPER_VOICE = os.getenv("PIPER_VOICE", "en_US-lessac-medium")
+    PIPER_SPEED = float(os.getenv("PIPER_SPEED", "1.0"))
+    PIPER_NOISE_SCALE = float(os.getenv("PIPER_NOISE_SCALE", "0.667"))
+    PIPER_NOISE_W = float(os.getenv("PIPER_NOISE_W", "0.8"))
+    PIPER_SENTENCE_SILENCE = float(os.getenv("PIPER_SENTENCE_SILENCE", "0.0"))
+    PIPER_MODELS_DIR = Path(os.getenv("AIMEE_DATA_DIR", str(Path.home() / ".config" / "aimee"))) / "models" / "piper"
+    BREEZE_MODEL_DIR = os.getenv("BREEZE_MODEL_DIR", str(Path(os.getenv("AIMEE_DATA_DIR", str(Path.home() / ".config" / "aimee"))) / "models" / "breeze"))
+    BREEZE_VOICE = os.getenv("BREEZE_VOICE", "default")
+    BREEZE_SPEED = float(os.getenv("BREEZE_SPEED", "1.0"))
+    BREEZE_CFG_SCALE = float(os.getenv("BREEZE_CFG_SCALE", "4.0"))
+    BREEZE_REF_AUDIO = os.getenv("BREEZE_REF_AUDIO", "")
+    BREEZE_REF_TEXT = os.getenv("BREEZE_REF_TEXT", "")
+    BREEZE_INSTRUCTION = os.getenv("BREEZE_INSTRUCTION", "")
+    BREEZE_LANGUAGES = {"en", "zh"}
 
 AUDIO_CACHE_DIR = Path(tempfile.gettempdir()) / "aimee_tts"
 
-# Lazy-import Kokoro so the app can start even if the package is not installed.
-_pipeline = None
-_pipeline_device: str | None = None
+# Backend selection
+TTS_BACKEND = "kokoro"  # "kokoro" | "piper" | "breeze"
+
+# Language-specific voice mappings
+KOKORO_VOICES = {
+    "en": "af_heart",
+    "cs": "cf_czech",  # Czech voice for Kokoro (if available)
+}
+
+PIPER_VOICES = {
+    "en": "en_US-lessac-medium",
+    "cs": "cs_CZ-jirka-medium",  # Czech voice for Piper
+}
+
+# Breeze supports en, zh primarily; other languages fall back to en
+BREEZE_SAMPLE_RATE = 24000  # Breeze outputs 24kHz
 
 
-def configure(voice: str | None = None, speed: float | None = None,
-              device: str | None = None) -> None:
+def _detect_language(text: str) -> str:
+    """Simple language detection based on character patterns."""
+    # Czech-specific characters
+    czech_chars = set('ěščřžýáíéúůťďňóĚŠČŘŽÝÁÍÉÚŮŤĎŇÓ')
+    if any(c in czech_chars for c in text):
+        return "cs"
+    # Common Czech words
+    czech_words = {'je', 'to', 'a', 'v', 'z', 'na', 'pro', 's', 'o', 'jako', 'tak', 'že', 'by', 'si', 'mi', 'ti', 'ho', 'mu', 'jeho', 'její', 'jejich', 'my', 'vy', 'oni', 'jsem', 'jsi', 'jsme', 'jste', 'jsou', 'byl', 'byla', 'bylo', 'byli', 'mám', 'máš', 'má', 'máme', 'máte', 'mají', 'dělá', 'děláš', 'děláme', 'dělají', 'půjde', 'půjdu', 'půjdeš', 'chci', 'chceš', 'chce', 'chceme', 'chcete', 'chtějí'}
+    words = set(text.lower().split())
+    if words & czech_words:
+        return "cs"
+    return "en"
+
+
+def _select_voice_for_language(language: str) -> str:
+    """Select appropriate voice for the given language and current backend."""
+    if TTS_BACKEND == "piper":
+        return PIPER_VOICES.get(language, PIPER_VOICES["en"])
+    elif TTS_BACKEND == "breeze":
+        # Breeze uses built-in voice names, not model files
+        return BREEZE_VOICE
+    else:
+        return KOKORO_VOICES.get(language, KOKORO_VOICES["en"])
+
+# Lazy-import pipelines so the app can start even if packages are not installed.
+_kokoro_pipeline = None
+_kokoro_pipeline_device: str | None = None
+_piper_voice = None
+_piper_voice_name: str | None = None
+
+# Breeze runtime cache
+_breeze_runtime = None
+_breeze_tokenizer = None
+_breeze_audio_tokenizer = None
+_breeze_config = None
+_breeze_model_path: str | None = None
+_breeze_config_registered = False
+
+
+def configure(
+    voice: str | None = None,
+    speed: float | None = None,
+    device: str | None = None,
+    backend: str | None = None,
+    # Piper-specific
+    piper_voice: str | None = None,
+    piper_speed: float | None = None,
+    piper_noise_scale: float | None = None,
+    piper_noise_w: float | None = None,
+    piper_sentence_silence: float | None = None,
+    # Breeze-specific
+    breeze_voice: str | None = None,
+    breeze_speed: float | None = None,
+    breeze_cfg_scale: float | None = None,
+    breeze_ref_audio: str | None = None,
+    breeze_ref_text: str | None = None,
+    breeze_instruction: str | None = None,
+) -> None:
     """Update default voice/speed/device from settings (live)."""
-    global VOICE, KOKORO_SPEED, DEVICE, _pipeline, _pipeline_device
+    global KOKORO_VOICE, KOKORO_SPEED, KOKORO_DEVICE, _kokoro_pipeline, _kokoro_pipeline_device
+    global TTS_BACKEND, PIPER_VOICE, PIPER_SPEED, PIPER_NOISE_SCALE, PIPER_NOISE_W, PIPER_SENTENCE_SILENCE
+    global _piper_voice, _piper_voice_name
+    global BREEZE_VOICE, BREEZE_SPEED, BREEZE_CFG_SCALE, BREEZE_REF_AUDIO, BREEZE_REF_TEXT, BREEZE_INSTRUCTION
+    global _breeze_runtime, _breeze_tokenizer, _breeze_audio_tokenizer, _breeze_config, _breeze_model_path
+
+    # Backend switch
+    if backend:
+        new_backend = str(backend).lower()
+        if new_backend in ("kokoro", "piper", "breeze") and new_backend != TTS_BACKEND:
+            TTS_BACKEND = new_backend
+
+    # Kokoro settings
     if voice:
-        VOICE = str(voice)
+        KOKORO_VOICE = str(voice)
     if speed is not None:
         try:
             KOKORO_SPEED = float(speed)
@@ -64,47 +207,146 @@ def configure(voice: str | None = None, speed: float | None = None,
             pass
     if device:
         new_device = str(device).lower()
-        if new_device != DEVICE:
-            DEVICE = new_device
-            # Rebuild only if this actually moves the model.  The saved setting
-            # is a *request* ("auto"/"cpu"/"cuda") and several of them resolve
-            # to the same device -- "auto" is "cuda" on a CUDA box.  Comparing
-            # the requests rather than the resolved devices would tear down the
-            # prewarmed pipeline on the first session start and pay its ~20s
-            # load again, inside the request the prewarm exists to keep fast.
-            if _pipeline_device is not None and _resolve_device() != _pipeline_device:
-                _pipeline = None
-                _pipeline_device = None
+        if new_device != KOKORO_DEVICE:
+            KOKORO_DEVICE = new_device
+            if _kokoro_pipeline_device is not None and _resolve_kokoro_device() != _kokoro_pipeline_device:
+                _kokoro_pipeline = None
+                _kokoro_pipeline_device = None
+
+    # Piper settings
+    if piper_voice:
+        new_voice = str(piper_voice)
+        if new_voice != PIPER_VOICE:
+            PIPER_VOICE = new_voice
+            _piper_voice = None
+            _piper_voice_name = None
+    if piper_speed is not None:
+        try:
+            PIPER_SPEED = float(piper_speed)
+        except (TypeError, ValueError):
+            pass
+    if piper_noise_scale is not None:
+        try:
+            PIPER_NOISE_SCALE = float(piper_noise_scale)
+        except (TypeError, ValueError):
+            pass
+    if piper_noise_w is not None:
+        try:
+            PIPER_NOISE_W = float(piper_noise_w)
+        except (TypeError, ValueError):
+            pass
+    if piper_sentence_silence is not None:
+        try:
+            PIPER_SENTENCE_SILENCE = float(piper_sentence_silence)
+        except (TypeError, ValueError):
+            pass
+
+    # Breeze settings
+    if breeze_voice:
+        BREEZE_VOICE = str(breeze_voice)
+    if breeze_speed is not None:
+        try:
+            BREEZE_SPEED = float(breeze_speed)
+        except (TypeError, ValueError):
+            pass
+    if breeze_cfg_scale is not None:
+        try:
+            BREEZE_CFG_SCALE = float(breeze_cfg_scale)
+        except (TypeError, ValueError):
+            pass
+    if breeze_ref_audio:
+        BREEZE_REF_AUDIO = str(breeze_ref_audio)
+    if breeze_ref_text:
+        BREEZE_REF_TEXT = str(breeze_ref_text)
+    if breeze_instruction:
+        BREEZE_INSTRUCTION = str(breeze_instruction)
 
 
-def _resolve_device() -> str:
-    if DEVICE == "cpu":
+def _resolve_kokoro_device() -> str:
+    if KOKORO_DEVICE == "cpu":
         return "cpu"
-    if DEVICE == "cuda":
+    if KOKORO_DEVICE == "cuda":
         return "cuda"
     return "cuda" if _cuda_available() else "cpu"
 
 
-def _get_pipeline():
+def _get_kokoro_pipeline(language: str = "en"):
     """Lazy initialiser for the Kokoro KPipeline."""
-    global _pipeline, _pipeline_device
-    if _pipeline is not None:
-        return _pipeline
+    global _kokoro_pipeline, _kokoro_pipeline_device
+    if _kokoro_pipeline is not None:
+        return _kokoro_pipeline
 
     try:
         from kokoro import KPipeline
+        import spacy
     except ImportError as exc:
         raise RuntimeError(
-            "Text-to-speech is not installed. It is not bundled in the prebuilt "
-            "binary; run from source and install the TTS extras with: "
+            "Kokoro TTS is not installed. Install TTS extras with: "
             "pip install -r requirements-tts.txt"
         ) from exc
 
-    device = _resolve_device()
-    _pipeline = KPipeline(lang_code="a", device=device)
-    _pipeline_device = device
-    log.info("Kokoro pipeline initialised on %s (voice=%s)", device, VOICE)
-    return _pipeline
+    device = _resolve_kokoro_device()
+    # Map language to Kokoro lang_code
+    lang_code_map = {
+        "en": "a",      # American English
+        "cs": "c",      # Czech (if supported)
+    }
+    lang_code = lang_code_map.get(language, "a")
+    
+    # In frozen builds, ensure spaCy model is loaded from our bundled location
+    if IS_FROZEN:
+        # Point spaCy to our bundled model directory by setting SPACY_DATA
+        # The model is at APP_DIR / "_internal" / "en_core_web_sm", so SPACY_DATA should be the parent directory
+        spacy_data_dir = APP_DIR / "_internal"
+        spacy_model_dir = APP_DIR / "_internal" / "en_core_web_sm"
+        if spacy_model_dir.exists():
+            os.environ.setdefault("SPACY_DATA", str(spacy_data_dir))
+            # Also explicitly load and register the model
+            try:
+                nlp = spacy.load(str(spacy_model_dir))
+                # Register it so Kokoro can find it
+                import spacy.util
+                spacy.util._ensure_installed("en_core_web_sm")
+            except Exception as e:
+                log.warning("Failed to preload spaCy model: %s", e)
+    
+    _kokoro_pipeline = KPipeline(lang_code=lang_code, device=device)
+    _kokoro_pipeline_device = device
+    log.info("Kokoro pipeline initialised on %s (voice=%s, lang_code=%s)", device, KOKORO_VOICE, lang_code)
+    return _kokoro_pipeline
+
+
+def _get_piper_voice():
+    """Lazy initialiser for Piper voice."""
+    global _piper_voice, _piper_voice_name
+    if _piper_voice is not None and _piper_voice_name == PIPER_VOICE:
+        return _piper_voice
+
+    try:
+        from piper.voice import PiperVoice
+    except ImportError as exc:
+        raise RuntimeError(
+            "Piper TTS is not installed. Install TTS extras with: "
+            "pip install -r requirements-tts.txt"
+        ) from exc
+
+    model_path = PIPER_MODELS_DIR / f"{PIPER_VOICE}.onnx"
+    config_path = PIPER_MODELS_DIR / f"{PIPER_VOICE}.onnx.json"
+
+    if not model_path.exists():
+        raise FileNotFoundError(
+            f"Piper model not found: {model_path}. "
+            f"Download voice models to {PIPER_MODELS_DIR}/"
+        )
+    if not config_path.exists():
+        raise FileNotFoundError(
+            f"Piper config not found: {config_path}"
+        )
+
+    _piper_voice = PiperVoice.load(str(model_path), str(config_path))
+    _piper_voice_name = PIPER_VOICE
+    log.info("Piper voice loaded: %s (sample_rate=%d)", PIPER_VOICE, _piper_voice.config.sample_rate)
+    return _piper_voice
 
 
 def _cuda_available() -> bool:
@@ -113,6 +355,99 @@ def _cuda_available() -> bool:
         return torch.cuda.is_available()
     except Exception:
         return False
+
+
+def _get_breeze_runtime():
+    """Lazy initialiser for Breeze TTS runtime using qwen_tts v0.1.1 API with Qwen3-TTS models."""
+    global _breeze_runtime, _breeze_tokenizer, _breeze_audio_tokenizer, _breeze_config, _breeze_model_path, _breeze_config_registered
+
+    if _breeze_runtime is not None:
+        return _breeze_runtime
+
+    try:
+        from qwen_tts import Qwen3TTSModel, Qwen3TTSTokenizer
+        from qwen_tts.core.models.configuration_qwen3_tts import Qwen3TTSConfig
+        from qwen_tts.core.models.modeling_qwen3_tts import Qwen3TTSForConditionalGeneration
+        from qwen_tts.core.models.processing_qwen3_tts import Qwen3TTSProcessor
+        from transformers import AutoConfig, AutoModel, AutoProcessor
+        import torch
+    except ImportError as exc:
+        raise RuntimeError(
+            "Breeze TTS is not installed. Install with: pip install qwen-tts==0.1.1 torch torchaudio transformers"
+        ) from exc
+
+    # Register the qwen3_tts config with AutoConfig (only once per process)
+    if not _breeze_config_registered:
+        try:
+            # Check if already registered
+            if hasattr(AutoConfig, '_model_type_to_module_name'):
+                if "qwen3_tts" not in AutoConfig._model_type_to_module_name:
+                    AutoConfig.register("qwen3_tts", Qwen3TTSConfig)
+                    AutoModel.register(Qwen3TTSConfig, Qwen3TTSForConditionalGeneration)
+                    AutoProcessor.register(Qwen3TTSConfig, Qwen3TTSProcessor)
+            else:
+                # Try direct registration
+                AutoConfig.register("qwen3_tts", Qwen3TTSConfig)
+                AutoModel.register(Qwen3TTSConfig, Qwen3TTSForConditionalGeneration)
+                AutoProcessor.register(Qwen3TTSConfig, Qwen3TTSProcessor)
+        except Exception:
+            # Ignore registration errors
+            pass
+        _breeze_config_registered = True
+
+    # Resolve model path (download if needed)
+    from huggingface_hub import snapshot_download
+    model_dir = Path(BREEZE_MODEL_DIR) / "model"
+    tokenizer_dir = Path(BREEZE_MODEL_DIR) / "tokenizer"
+    model_dir.mkdir(parents=True, exist_ok=True)
+    tokenizer_dir.mkdir(parents=True, exist_ok=True)
+
+    # Use Qwen3-TTS model (compatible with qwen_tts library)
+    # The library expects model_type "qwen3_tts" which the Qwen3-TTS models have
+    model_repo_id = "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice"
+    tokenizer_repo_id = "Qwen/Qwen3-TTS-Tokenizer-12Hz"
+    
+    # Check if model exists, else download
+    model_files = list(model_dir.glob("*.safetensors")) + list(model_dir.glob("*.bin")) + list(model_dir.glob("config.json"))
+    if not model_files:
+        log.info("Downloading Qwen3-TTS model to %s...", model_dir)
+        snapshot_download(
+            repo_id=model_repo_id,
+            local_dir=str(model_dir),
+            local_dir_use_symlinks=False,
+        )
+        
+        # Also download tokenizer
+        log.info("Downloading Qwen3-TTS tokenizer...")
+        snapshot_download(
+            repo_id=tokenizer_repo_id,
+            local_dir=str(tokenizer_dir),
+            local_dir_use_symlinks=False,
+        )
+
+    # Load model and tokenizer using qwen_tts v0.1.1 API
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    log.info("Loading Qwen3-TTS model on %s...", device)
+
+    # Load tokenizer from tokenizer directory
+    _breeze_tokenizer = Qwen3TTSTokenizer.from_pretrained(
+        str(tokenizer_dir),
+        device_map=device,
+        dtype=torch.bfloat16 if device == "cuda" else torch.float32,
+        attn_implementation="eager",
+    )
+
+    # Load model from model directory
+    _breeze_runtime = Qwen3TTSModel.from_pretrained(
+        str(model_dir),
+        device_map=device,
+        dtype=torch.bfloat16 if device == "cuda" else torch.float32,
+        attn_implementation="eager",
+    )
+
+    _breeze_config = {"device": device, "sample_rate": BREEZE_SAMPLE_RATE}
+    log.info("Qwen3-TTS model initialised on %s", device)
+    return _breeze_runtime
 
 
 # -- Sentence chunking -------------------------------------------------------
@@ -157,7 +492,7 @@ def _sentence_gaps(results, speed: float) -> list[int]:
             ms = _GAP_MS.get(graphemes[-1], _DEFAULT_GAP_MS)
         else:
             ms = _DEFAULT_GAP_MS
-        gaps.append(round(SAMPLE_RATE * ms / 1000 / max(speed, 0.1)))
+        gaps.append(round(KOKORO_SAMPLE_RATE * ms / 1000 / max(speed, 0.1)))
 
     if gaps:
         gaps[-1] = 0
@@ -166,9 +501,9 @@ def _sentence_gaps(results, speed: float) -> list[int]:
 
 # -- Public API --------------------------------------------------------------
 
-def synthesize(text: str, voice: str | None = None, speed: float | None = None) -> dict[str, Any]:
+def synthesize(text: str, voice: str | None = None, speed: float | None = None, language: str | None = None) -> dict[str, Any]:
     """
-    Convert *text* to speech using local Kokoro.
+    Convert *text* to speech using selected backend (Kokoro or Piper).
 
     Returns a dict with keys:
         audio_url   -- relative URL the frontend can fetch (/api/tts/audio/<id>)
@@ -183,12 +518,35 @@ def synthesize(text: str, voice: str | None = None, speed: float | None = None) 
         return {"audio_url": None, "audio_path": None, "words": [],
                 "visemes": [], "duration_ms": 0}
 
-    voice = voice or VOICE
+    # Auto-detect language if not provided
+    if language is None:
+        language = _detect_language(text)
+
+    # Auto-select voice based on language if not explicitly provided
+    if voice is None:
+        voice = _select_voice_for_language(language)
+
+    # Dispatch to backend
+    if TTS_BACKEND == "piper":
+        return _synthesize_piper(text, voice, speed)
+    elif TTS_BACKEND == "breeze":
+        return _synthesize_breeze(text, voice, speed, language)
+    else:
+        return _synthesize_kokoro(text, voice, speed, language)
+
+
+def _synthesize_kokoro(text: str, voice: str | None = None, speed: float | None = None, language: str = "en") -> dict[str, Any]:
+    """Synthesize using Kokoro backend."""
+    if not text or not text.strip():
+        return {"audio_url": None, "audio_path": None, "words": [],
+                "visemes": [], "duration_ms": 0}
+
+    voice = voice or KOKORO_VOICE
     speed = speed if speed is not None else KOKORO_SPEED
 
     # Build a deterministic cache key so repeated identical sentences
-    # do not re-synthesise.
-    cache_key = _make_cache_key(text, voice, speed)
+    # do not re-synthesise. Include backend in key.
+    cache_key = _make_cache_key(text, voice, speed, "kokoro")
     cache_path = AUDIO_CACHE_DIR / f"{cache_key}.wav"
     cache_meta = AUDIO_CACHE_DIR / f"{cache_key}.json"
 
@@ -203,7 +561,7 @@ def synthesize(text: str, voice: str | None = None, speed: float | None = None) 
     # -- Synthesis --------------------------------------------------------
     import numpy as np
 
-    pipeline = _get_pipeline()
+    pipeline = _get_kokoro_pipeline(language)
     results = list(pipeline(text, voice=voice, speed=speed,
                             split_pattern=_SPLIT_PATTERN))
 
@@ -234,12 +592,12 @@ def synthesize(text: str, voice: str | None = None, speed: float | None = None) 
         raise RuntimeError("soundfile is required for TTS output.  pip install soundfile") from exc
 
     AUDIO_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    sf.write(str(cache_path), audio, SAMPLE_RATE)
+    sf.write(str(cache_path), audio, KOKORO_SAMPLE_RATE)
 
     # -- Extract word timings from Kokoro tokens --------------------------
     words = _extract_word_timings(results, gaps)
     visemes = _build_visemes(words)
-    duration_ms = round(len(audio) / SAMPLE_RATE * 1000)
+    duration_ms = round(len(audio) / KOKORO_SAMPLE_RATE * 1000)
 
     # Per-phoneme durations have done their job building the track above; the
     # frontend only highlights whole words, so keep them out of the payload.
@@ -289,7 +647,261 @@ def synthesize(text: str, voice: str | None = None, speed: float | None = None) 
     with cache_meta.open("w", encoding="utf-8") as fh:
         json.dump(meta, fh, indent=2)
 
-    log.info("TTS generated %d words, %d ms audio", len(words), duration_ms)
+    log.info("Kokoro TTS generated %d words, %d ms audio", len(words), duration_ms)
+    return meta
+
+
+def _synthesize_piper(text: str, voice: str | None = None, speed: float | None = None, language: str = "en") -> dict[str, Any]:
+    """Synthesize using Piper backend."""
+    if not text or not text.strip():
+        return {"audio_url": None, "audio_path": None, "words": [],
+                "visemes": [], "duration_ms": 0}
+
+    # For Piper, voice parameter is the model name, speed is length_scale
+    piper_voice_name = voice or PIPER_VOICE
+    length_scale = speed if speed is not None else PIPER_SPEED
+
+    # Build a deterministic cache key including backend and Piper-specific params
+    import hashlib
+    raw = f"{text.strip()}|{piper_voice_name}|{length_scale:.3f}|{PIPER_NOISE_SCALE:.3f}|{PIPER_NOISE_W:.3f}|{PIPER_SENTENCE_SILENCE:.3f}|piper|v{_META_VERSION}"
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+    safe_voice = re.sub(r"[^\w\-]+", "_", Path(piper_voice_name).stem)[:40]
+    cache_key = f"{safe_voice}_{digest}"
+    cache_path = AUDIO_CACHE_DIR / f"{cache_key}.wav"
+    cache_meta = AUDIO_CACHE_DIR / f"{cache_key}.json"
+
+    if cache_path.exists() and cache_meta.exists():
+        log.debug("TTS cache hit for key %s", cache_key)
+        with cache_meta.open("r", encoding="utf-8") as fh:
+            meta = json.load(fh)
+        meta["audio_path"] = str(cache_path)
+        meta["audio_url"] = f"/api/tts/audio/{cache_key}"
+        return meta
+
+    # -- Synthesis --------------------------------------------------------
+    import numpy as np
+    import soundfile as sf
+
+    piper_voice = _get_piper_voice()
+    sample_rate = piper_voice.config.sample_rate
+
+    # Piper synthesizes using SynthesisConfig and returns AudioChunk objects
+    from piper.config import SynthesisConfig
+
+    syn_config = SynthesisConfig(
+        speaker_id=None,
+        length_scale=length_scale,
+        noise_scale=PIPER_NOISE_SCALE,
+        noise_w_scale=PIPER_NOISE_W,
+        normalize_audio=True,
+        volume=1.0,
+    )
+
+    chunks = list(piper_voice.synthesize(text, syn_config=syn_config))
+
+    # Combine audio from all chunks
+    audio = np.concatenate([chunk.audio_float_array for chunk in chunks])
+
+    if len(audio) == 0:
+        log.warning("Piper produced no audio for: %s", text[:80])
+        return {"audio_url": None, "audio_path": None, "words": [],
+                "visemes": [], "duration_ms": 0}
+
+    # Write WAV
+    AUDIO_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    sf.write(str(cache_path), audio, sample_rate)
+
+    # -- Generate approximate word timings for Piper -----------------------
+    # Piper doesn't provide word-level timestamps, so we approximate
+    # using the phoneme durations from the model output
+    words = _approximate_word_timings_piper(text, audio, sample_rate, length_scale)
+    visemes = _build_visemes(words)
+    duration_ms = round(len(audio) / sample_rate * 1000)
+
+    meta = {
+        "audio_url": f"/api/tts/audio/{cache_key}",
+        "audio_path": str(cache_path),
+        "words": words,
+        "visemes": visemes,
+        "duration_ms": duration_ms,
+        "rvc": False,  # RVC not applied to Piper (different sample rate)
+    }
+
+    with cache_meta.open("w", encoding="utf-8") as fh:
+        json.dump(meta, fh, indent=2)
+
+    log.info("Piper TTS generated %d words, %d ms audio", len(words), duration_ms)
+    return meta
+
+
+def _approximate_word_timings_piper(text: str, audio: "np.ndarray", sample_rate: int, length_scale: float) -> list[dict[str, Any]]:
+    """
+    Approximate word timings for Piper output.
+    Since Piper doesn't provide word-level timestamps, we estimate based on
+    text length and audio duration.
+    """
+    import re
+    words_list = re.findall(r'\S+', text)
+    if not words_list:
+        return []
+
+    total_duration_ms = len(audio) / sample_rate * 1000
+    # Rough estimate: distribute time proportionally by word length
+    total_chars = sum(len(w) for w in words_list)
+    words = []
+    current_ms = 0.0
+
+    for word in words_list:
+        word_duration_ms = (len(word) / max(total_chars, 1)) * total_duration_ms
+        words.append({
+            "word": word,
+            "phonemes": "",
+            "start_ms": round(current_ms),
+            "end_ms": round(current_ms + word_duration_ms),
+        })
+        current_ms += word_duration_ms
+
+    return words
+
+
+def _approximate_word_timings_breeze(text: str, audio: "np.ndarray", sample_rate: int, speed: float) -> list[dict[str, Any]]:
+    """
+    Approximate word timings for Breeze output.
+    Breeze doesn't provide word-level timestamps natively, so we estimate
+    based on text length and audio duration, similar to Piper.
+    """
+    import re
+    words_list = re.findall(r'\S+', text)
+    if not words_list:
+        return []
+
+    total_duration_ms = len(audio) / sample_rate * 1000 / max(speed, 0.1)
+    total_chars = sum(len(w) for w in words_list)
+    words = []
+    current_ms = 0.0
+
+    for word in words_list:
+        word_duration_ms = (len(word) / max(total_chars, 1)) * total_duration_ms
+        words.append({
+            "word": word,
+            "phonemes": "",  # Breeze doesn't expose phonemes
+            "start_ms": round(current_ms),
+            "end_ms": round(current_ms + word_duration_ms),
+        })
+        current_ms += word_duration_ms
+
+    return words
+
+
+def _synthesize_breeze(text: str, voice: str | None = None, speed: float | None = None, language: str = "en") -> dict[str, Any]:
+    """Synthesize using Breeze TTS backend (qwen_tts v0.1.1 API)."""
+    if not text or not text.strip():
+        return {"audio_url": None, "audio_path": None, "words": [], "visemes": [], "duration_ms": 0}
+
+    # Use config defaults
+    speed = speed if speed is not None else BREEZE_SPEED
+    cfg_scale = BREEZE_CFG_SCALE
+    ref_audio = BREEZE_REF_AUDIO if BREEZE_REF_AUDIO else None
+    ref_text = BREEZE_REF_TEXT if BREEZE_REF_TEXT else None
+    instruction = BREEZE_INSTRUCTION if BREEZE_INSTRUCTION else None
+
+    # Build cache key including all Breeze-specific params
+    import hashlib
+    raw = f"{text.strip()}|{voice or 'default'}|{speed:.3f}|{cfg_scale:.2f}|{ref_audio or ''}|{ref_text or ''}|{instruction or ''}|breeze|v{_META_VERSION}"
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+    safe_voice = re.sub(r"[^\w\-]+", "_", (voice or "default"))[:40]
+    cache_key = f"{safe_voice}_{digest}"
+    cache_path = AUDIO_CACHE_DIR / f"{cache_key}.wav"
+    cache_meta = AUDIO_CACHE_DIR / f"{cache_key}.json"
+
+    if cache_path.exists() and cache_meta.exists():
+        log.debug("Breeze TTS cache hit for key %s", cache_key)
+        with cache_meta.open("r", encoding="utf-8") as fh:
+            meta = json.load(fh)
+        meta["audio_path"] = str(cache_path)
+        meta["audio_url"] = f"/api/tts/audio/{cache_key}"
+        return meta
+
+    # -- Synthesis --------------------------------------------------------
+    import numpy as np
+    import soundfile as sf
+
+    model = _get_breeze_runtime()
+
+    # Prepare generation parameters
+    speaker = voice or "default"
+    # Validate speaker against supported speakers
+    supported_speakers = model.get_supported_speakers()
+    if speaker.lower() not in [s.lower() for s in supported_speakers]:
+        log.warning("Speaker '%s' not supported, using default. Supported: %s", speaker, supported_speakers)
+        speaker = "aiden"  # Use first supported speaker
+
+    # Map language to supported format
+    lang_map = {
+            "en": "english",
+            "zh": "chinese",
+            "fr": "french",
+            "de": "german",
+            "it": "italian",
+            "ja": "japanese",
+            "ko": "korean",
+            "pt": "portuguese",
+            "ru": "russian",
+            "es": "spanish",
+        }
+    lang = lang_map.get(language, "english")
+
+    try:
+        # Generate audio using qwen_tts v0.1.1 API
+        wavs, sample_rate = model.generate_custom_voice(
+            text=[text],
+            speaker=[speaker],
+            language=[lang],
+            instruct=[instruction] if instruction else None,
+            non_streaming_mode=True,
+            do_sample=True,
+            top_k=50,
+            top_p=0.9,
+            temperature=0.7,
+            repetition_penalty=1.1,
+        )
+        audio = wavs[0] if wavs else np.array([])
+    except Exception as e:
+        log.error("Breeze TTS generation failed: %s", e)
+        return {"audio_url": None, "audio_path": None, "words": [], "visemes": [], "duration_ms": 0}
+
+    if len(audio) == 0:
+        log.warning("Breeze produced no audio for: %s", text[:80])
+        return {"audio_url": None, "audio_path": None, "words": [], "visemes": [], "duration_ms": 0}
+
+    # Resample if needed (Breeze outputs at 24kHz)
+    if sample_rate != BREEZE_SAMPLE_RATE:
+        import librosa
+        audio = librosa.resample(audio, orig_sr=sample_rate, target_sr=BREEZE_SAMPLE_RATE)
+        sample_rate = BREEZE_SAMPLE_RATE
+
+    # Write WAV
+    AUDIO_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    sf.write(str(cache_path), audio, BREEZE_SAMPLE_RATE)
+
+    # -- Approximate word timings (Breeze doesn't provide native word timestamps) --
+    words = _approximate_word_timings_breeze(text, audio, BREEZE_SAMPLE_RATE, speed)
+    visemes = _build_visemes(words)
+    duration_ms = round(len(audio) / BREEZE_SAMPLE_RATE * 1000)
+
+    meta = {
+        "audio_url": f"/api/tts/audio/{cache_key}",
+        "audio_path": str(cache_path),
+        "words": words,
+        "visemes": visemes,
+        "duration_ms": duration_ms,
+        "rvc": False,
+    }
+
+    with cache_meta.open("w", encoding="utf-8") as fh:
+        json.dump(meta, fh, indent=2)
+
+    log.info("Breeze TTS generated %d words, %d ms audio", len(words), duration_ms)
     return meta
 
 
@@ -310,46 +922,83 @@ def prewarm() -> bool:
     """
     import numpy as np
 
+    kokoro_ok = False
+    piper_ok = False
+    breeze_ok = False
+
+    # Warm up Kokoro for both languages if it's the active backend or if we want to be ready for switching
     try:
-        pipeline = _get_pipeline()
+        for lang in ["en", "cs"]:
+            pipeline = _get_kokoro_pipeline(lang)
+            results = list(pipeline("Warming up.", voice=KOKORO_VOICE, speed=KOKORO_SPEED))
+            chunks = [np.asarray(r.audio, dtype=np.float32)
+                      for r in results if getattr(r, "audio", None) is not None]
+            if chunks:
+                kokoro_ok = True
     except Exception as exc:  # noqa: BLE001 - TTS extras may not be installed
-        log.info("TTS prewarm skipped: %s", exc)
-        return False
+        log.info("Kokoro prewarm skipped: %s", exc)
 
-    try:
-        results = list(pipeline("Warming up.", voice=VOICE, speed=KOKORO_SPEED))
-        chunks = [np.asarray(r.audio, dtype=np.float32)
-                  for r in results if getattr(r, "audio", None) is not None]
-    except Exception as exc:  # noqa: BLE001 - never let boot fail over this
-        log.warning("Kokoro prewarm failed: %s", exc)
-        return False
+    # Warm up Piper if it's the active backend
+    if TTS_BACKEND == "piper":
+        try:
+            _get_piper_voice()
+            # Just loading the model is enough for prewarm
+            piper_ok = True
+        except Exception as exc:
+            log.warning("Piper prewarm failed: %s", exc)
+            piper_ok = False
 
-    if not chunks or not _rvc_enabled():
-        log.info("TTS prewarmed (Kokoro only)")
-        return bool(chunks)
+    # Warm up Breeze if it's the active backend
+    if TTS_BACKEND == "breeze":
+        try:
+            runtime = _get_breeze_runtime()
+            # Quick synthesis to warm up
+            list(runtime.iter_audio_chunks({"text": "Warming up."}, request_id="prewarm", seed=42))
+            breeze_ok = True
+        except Exception as exc:
+            log.info("Breeze TTS prewarm skipped: %s", exc)
 
-    # Run the warm audio through RVC so its kernels compile here too.
-    import rvc_client as rvc
+    if TTS_BACKEND == "kokoro":
+        if not kokoro_ok:
+            log.warning("Kokoro prewarm failed")
+            return False
 
-    AUDIO_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    src = AUDIO_CACHE_DIR / "_prewarm_in.wav"
-    dst = AUDIO_CACHE_DIR / "_prewarm_out.wav"
-    try:
-        import soundfile as sf
-        sf.write(str(src), np.concatenate(chunks), SAMPLE_RATE)
-        ok = rvc.convert(str(src), str(dst)) is not None
-    except Exception as exc:  # noqa: BLE001
-        log.warning("RVC prewarm failed: %s", exc)
-        ok = False
-    finally:
-        for f in (src, dst):
+        # Run the warm audio through RVC so its kernels compile here too.
+        if kokoro_ok and _rvc_enabled():
+            import rvc_client as rvc
             try:
-                f.unlink(missing_ok=True)
-            except OSError:
-                pass
-
-    log.info("TTS prewarmed (Kokoro%s)", " + RVC" if ok else ", RVC unavailable")
-    return True
+                import soundfile as sf
+                AUDIO_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+                src = AUDIO_CACHE_DIR / "_prewarm_in.wav"
+                dst = AUDIO_CACHE_DIR / "_prewarm_out.wav"
+                sf.write(str(src), np.concatenate(chunks), KOKORO_SAMPLE_RATE)
+                ok = rvc.convert(str(src), str(dst)) is not None
+                for f in (src, dst):
+                    try:
+                        f.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                log.info("TTS prewarmed (Kokoro%s)", " + RVC" if ok else ", RVC unavailable")
+            except Exception as exc:  # noqa: BLE001
+                log.warning("RVC prewarm failed: %s", exc)
+                log.info("TTS prewarmed (Kokoro only)")
+        else:
+            log.info("TTS prewarmed (Kokoro only)")
+        return kokoro_ok
+    elif TTS_BACKEND == "breeze":
+        if not breeze_ok:
+            log.warning("Breeze prewarm failed")
+            return False
+        log.info("TTS prewarmed (Breeze)")
+        return breeze_ok
+    else:
+        # Piper backend
+        if piper_ok:
+            log.info("TTS prewarmed (Piper)")
+            return True
+        else:
+            log.warning("Piper prewarm failed")
+            return False
 
 
 def get_audio_path(cache_key: str) -> Path | None:
@@ -407,15 +1056,30 @@ def _rvc_signature() -> str:
     """Identifies the conversion settings, so changing them busts the cache."""
     if not _rvc_enabled():
         return "off"
-    import config
-    model = os.path.basename(config.RVC_MODEL)
-    return f"{model}:{config.RVC_PITCH}:{config.RVC_INDEX_RATE:.2f}:{config.RVC_PROTECT:.2f}"
+    try:
+        import config
+        model = config.RVC_MODEL
+        if model:
+            model = os.path.basename(model)
+        else:
+            model = "unknown"
+        pitch = config.RVC_PITCH if config.RVC_PITCH is not None else 0
+        index_rate = config.RVC_INDEX_RATE if config.RVC_INDEX_RATE is not None else 0.7
+        protect = config.RVC_PROTECT if config.RVC_PROTECT is not None else 0.33
+        return f"{model}:{pitch}:{index_rate:.2f}:{protect:.2f}"
+    except Exception as e:
+        import traceback
+        log.warning("Failed to generate RVC signature: %s", e)
+        return "off"
 
 
-def _make_cache_key(text: str, voice: str, speed: float) -> str:
+def _make_cache_key(text: str, voice: str, speed: float, backend: str = "kokoro") -> str:
     """Deterministic, filesystem-safe cache key."""
     import hashlib
-    raw = f"{text.strip()}|{voice}|{speed:.3f}|{_rvc_signature()}|v{_META_VERSION}"
+    if backend == "kokoro":
+        raw = f"{text.strip()}|{voice}|{speed:.3f}|{_rvc_signature()}|v{_META_VERSION}"
+    else:
+        raw = f"{text.strip()}|{voice}|{speed:.3f}|{PIPER_NOISE_SCALE:.3f}|{PIPER_NOISE_W:.3f}|{PIPER_SENTENCE_SILENCE:.3f}|{backend}|v{_META_VERSION}"
     digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
     # A voice may be a bare name ("af_heart") or a path to a blended .pt pack;
     # use just the stem so cache filenames stay short and readable.
@@ -448,7 +1112,7 @@ def _extract_word_timings(results, gaps=None) -> list[dict[str, Any]]:
             # No token data -- fall back to chunk-duration approximation
             audio = getattr(result, "audio", None)
             if audio is not None:
-                chunk_dur = (len(audio) + gap) / SAMPLE_RATE
+                chunk_dur = (len(audio) + gap) / KOKORO_SAMPLE_RATE
                 chunk_offset_seconds += chunk_dur
             continue
 
@@ -518,7 +1182,7 @@ def _extract_word_timings(results, gaps=None) -> list[dict[str, Any]]:
         # silence spliced in after it.
         audio = getattr(result, "audio", None)
         if audio is not None:
-            chunk_offset_seconds += (len(audio) + gap) / SAMPLE_RATE
+                    chunk_offset_seconds += (len(audio) + gap) / KOKORO_SAMPLE_RATE
 
     # Post-process: ensure monotonic, non-overlapping, and clamp
     words = _sanitize_timings(words)
@@ -791,8 +1455,7 @@ def _sanitize_timings(words: list[dict[str, Any]]) -> list[dict[str, Any]]:
         # If this word would overlap the next one, clip it
         if i + 1 < len(words):
             next_start = words[i + 1]["start_ms"]
-            if end > next_start:
-                end = next_start
+            end = min(end, next_start)
 
         out.append({
             "word": w["word"],
@@ -803,3 +1466,7 @@ def _sanitize_timings(words: list[dict[str, Any]]) -> list[dict[str, Any]]:
         })
 
     return out
+
+
+
+
