@@ -307,8 +307,14 @@ def _get_kokoro_pipeline(language: str = "en"):
                 # Register it so Kokoro can find it
                 import spacy.util
                 spacy.util._ensure_installed("en_core_web_sm")
+                # Also register in spaCy's model package registry for name-based lookup
+                if not hasattr(spacy, '_model_packages'):
+                    spacy._model_packages = {}
+                spacy._model_packages["en_core_web_sm"] = str(spacy_model_dir)
             except Exception as e:
                 log.warning("Failed to preload spaCy model: %s", e)
+        else:
+            log.error("spaCy model directory not found at %s", spacy_model_dir)
     
     _kokoro_pipeline = KPipeline(lang_code=lang_code, device=device)
     _kokoro_pipeline_device = device
