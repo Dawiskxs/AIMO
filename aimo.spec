@@ -1,72 +1,71 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""
-PyInstaller build spec for AIMO.
-
-Produces a single self-contained executable (`AIMO` / `AIMO.exe`) that bundles
-the Python interpreter, all dependencies, and the read-only data the app reads
-at runtime (prompts, intents, built-in patterns, templates, static assets, and
-the device emulator script).
-
-Build:  pyinstaller aimo.spec
-Output: dist/AIMO            (Linux/macOS)
-        dist/AIMO.exe        (Windows)
-
-Writable user data (settings, custom patterns, uploaded funscripts/videos,
-logs) is NOT bundled — at runtime it lives under ~/.config/aimee (see config.py
-RESOURCE_DIR vs DATA_DIR), so the read-only bundle is never written to.
-"""
-
-from glob import glob
 from PyInstaller.utils.hooks import collect_all
 
-# ── Read-only data shipped inside the binary ─────────────────────────────────
-# (source path on disk, destination path inside the bundle root == RESOURCE_DIR)
-datas = [
-    ("prompts", "prompts"),
-    ("intents", "intents"),
-    ("templates", "templates"),
-    ("static", "static"),
-    ("device_emulator.py", "."),
-]
-# Built-in motion patterns are the top-level *.json files only; the custom/,
-# funscripts/, and videos/ subfolders are user data and must stay out.
-for json_path in glob("patterns/*.json"):
-    datas.append((json_path, "patterns"))
+datas = [('templates', 'templates'), ('static', 'static'), ('prompts', 'prompts'), ('patterns', 'patterns'), ('intents', 'intents')]
+binaries = [('C:/Python314/python314.dll', '.'), ('C:/Python314/python.exe', 'python.exe'), ('C:/Python314/python.exe', 'python.exe'), ('C:/Python314/python314.dll', '.')]
+hiddenimports = ['flask', 'google.genai', 'websockets', 'serial', 'bleak', 'intent_compiler', 'prompt_builder', 'brain', 'session_manager', 'ai_connector', 'devices', 'devices.registry', 'devices.ossm_ble', 'devices.coyote_ble', 'devices.buttplug', 'tts', 'rvc_client', 'config', 'orchestrator', 'routes', 'prompt_store', 'settings_store', 'save_voices', 'rvc_worker', 'device_emulator', 'stash_client', 'funscript_player', 'heart_rate_sensor', 'feedback_store', 'apply_changes', 'response_parser', 'pattern_loader', 'kokoro', 'misaki', 'misaki.en', 'misaki.ja', 'misaki.ko', 'misaki.zh', 'misaki.vi', 'misaki.espeak', 'misaki.hangul', 'qwen_tts', 'piper', 'piper.voice', 'piper.config', 'piper.phonemize_espeak', 'en_core_web_sm', 'fastapi', 'uvicorn', 'torch', 'torch.nn', 'torch.nn.functional', 'torchaudio', 'transformers', 'transformers.models', 'transformers.models.qwen2', 'huggingface_hub', 'soundfile', 'numpy', 'numpy.core', 'numpy.lib', 'webview', 'webview.platforms.edgechromium', 'onnxruntime', 'tokenizers', 'safetensors']
+tmp_ret = collect_all('intent_compiler')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('prompt_builder')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('brain')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('session_manager')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('ai_connector')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('devices')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('tts')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('rvc_client')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('config')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('orchestrator')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('routes')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('prompt_store')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('settings_store')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('save_voices')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('rvc_worker')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('device_emulator')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('stash_client')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('funscript_player')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('heart_rate_sensor')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('feedback_store')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('apply_changes')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('response_parser')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('pattern_loader')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('en_core_web_sm')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('misaki')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('piper')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('espeak')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('espeakng_loader')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('phonemizer')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 
-binaries = []
-hiddenimports = []
-
-# ── Pull in packages with data files / dynamic imports PyInstaller can miss ───
-# google.genai carries bundled schema data; bleak loads backend submodules
-# dynamically. collect_all grabs datas + binaries + submodules.
-for pkg in (
-    "bleak",
-    "google.genai",
-):
-    try:
-        pkg_datas, pkg_binaries, pkg_hidden = collect_all(pkg)
-    except Exception:
-        # Optional package not installed in this build environment — skip it.
-        continue
-    datas += pkg_datas
-    binaries += pkg_binaries
-    hiddenimports += pkg_hidden
-
-# pyserial / websockets are imported by string in places; name them explicitly.
-hiddenimports += ["serial", "serial.tools.list_ports", "websockets"]
-
-# Text-to-speech (Kokoro + PyTorch) is intentionally NOT bundled — it is far too
-# large to ship and is provided as a source-only extra (see requirements-tts.txt).
-# Exclude the whole stack so it is never pulled in, even if it happens to be
-# installed in the build environment. tts.py imports these lazily, so the app
-# still runs; TTS just reports that it is unavailable until installed from source.
-TTS_EXCLUDES = ["torch", "kokoro", "misaki", "soundfile", "numpy", "scipy"]
-
-
-block_cipher = None
 
 a = Analysis(
-    ["main.py"],
+    ['main.py'],
     pathex=[],
     binaries=binaries,
     datas=datas,
@@ -74,33 +73,35 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["tkinter"] + TTS_EXCLUDES,
-    win_no_prefer_redirects=False,
-    win_private_assemblies=False,
-    cipher=block_cipher,
+    excludes=[],
     noarchive=False,
+    optimize=0,
 )
-
-pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
+pyz = PYZ(a.pure)
 
 exe = EXE(
     pyz,
     a.scripts,
-    a.binaries,
-    a.zipfiles,
-    a.datas,
     [],
-    name="AIMO",
+    exclude_binaries=True,
+    name='AIMO',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=False,
-    upx_exclude=[],
-    runtime_tmpdir=None,
-    console=True,
+    upx=True,
+    console=False,
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+)
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=True,
+    upx_exclude=[],
+    name='AIMO',
 )
