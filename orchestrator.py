@@ -289,7 +289,9 @@ class SessionOrchestrator:
             base_url=self._settings.get("ollama_base_url", OLLAMA_BASE_URL),
             gen_options=gen,
         )
-        active_model = self.big_connector.model
+        # Determine the active model from settings (not from current connector)
+        # This allows switching providers (Google/Ollama/Groq/OpenRouter) via settings
+        active_model = self._resolve_active_model_from_settings()
         self.big_connector = self._connector_for_model(active_model)
 
         self.stash.configure(
@@ -1032,3 +1034,31 @@ class SessionOrchestrator:
         if self._is_ollama_model(model):
             return self.ollama_connector
         return self.google_connector
+
+    def _resolve_active_model_from_settings(self) -> str:
+        """Determine the active model from settings based on user selection.
+        
+        Priority order:
+        1. Ollama - if ollama_model is set and in discovered ollama_models
+        2. OpenRouter - if openrouter_model is set
+        3. Groq - if groq_model is set
+        4. Google - default fallback
+        """
+        # 1. Ollama - check if user selected an Ollama model
+        ollama_models = self._settings.get("ollama_models", [])
+        ollama_model = self._settings.get("ollama_model", "")
+        if ollama_model and ollama_model in ollama_models:
+            return ollama_model
+        
+        # 2. OpenRouter
+        openrouter_model = self._settings.get("openrouter_model", "")
+        if openrouter_model:
+            return openrouter_model
+        
+        # 3. Groq
+        groq_model = self._settings.get("groq_model", "")
+        if groq_model:
+            return groq_model
+        
+        # 4. Google (default)
+        return self._settings.get("google_model", "gemma-4-31b-it")
