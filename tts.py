@@ -39,11 +39,27 @@ except ImportError:
     IS_FROZEN = getattr(sys, "frozen", False)
     APP_DIR = Path(sys.executable).parent if IS_FROZEN else Path(__file__).parent
 
-# Early SPACY_DATA setup for frozen builds - MUST run before any spaCy import
+# Early SPACY_DATA and ESPEAK setup for frozen builds - MUST run before any spaCy/Kokoro import
 if IS_FROZEN:
     spacy_data_dir = APP_DIR / "_internal"
     if spacy_data_dir.exists():
         os.environ.setdefault("SPACY_DATA", str(spacy_data_dir))
+    
+    # Set ESPEAK library path for phonemizer/espeak-ng (required by misaki fallback)
+    espeak_lib = APP_DIR / "_internal" / "piper" / "espeakbridge.pyd"
+    espeak_data = APP_DIR / "_internal" / "piper" / "espeak-ng-data"
+    if espeak_lib.exists():
+        os.environ.setdefault("ESPEAK_LIBRARY", str(espeak_lib))
+    if espeak_data.exists():
+        os.environ.setdefault("ESPEAK_DATA_PATH", str(espeak_data))
+    
+    # Initialize EspeakWrapper early so Kokoro's EspeakFallback can use it
+    try:
+        from phonemizer.backend.espeak.wrapper import EspeakWrapper
+        if os.environ.get("ESPEAK_LIBRARY") and not EspeakWrapper._ESPEAK_LIBRARY:
+            EspeakWrapper.set_library(os.environ["ESPEAK_LIBRARY"])
+    except Exception as e:
+        log.warning("Failed to initialize EspeakWrapper: %s", e)
 
 
 def _resolve_sox_path() -> str | None:
