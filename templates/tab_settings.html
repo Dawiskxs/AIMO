@@ -227,6 +227,7 @@
             <select id="settings-tts-backend" data-setting="tts_backend">
               <option value="kokoro">Kokoro (StyleTTS2, PyTorch)</option>
               <option value="piper">Piper (ONNX, VITS)</option>
+              <option value="breeze">Breeze (Qwen-TTS)</option>
             </select>
           </div>
 
@@ -360,9 +361,51 @@
                      min="0.0" max="5.0" step="0.1" />
             </div>
           </div>
-    </div>
 
-    <!-- ── Avatar ────────────────────────────────────────────────────────── -->
+          <!-- Breeze-specific settings -->
+          <div class="settings-grid" id="settings-breeze-fields" style="display: none;">
+              <div class="settings-field">
+                <label for="settings-breeze-voice">Voice</label>
+                <select id="settings-breeze-voice" data-setting="breeze_voice">
+                  <option value="default">Default</option>
+                  <option value="aiden">Aiden</option>
+                  <option value="dylan">Dylan</option>
+                  <option value="eric">Eric</option>
+                  <option value="ono_anna">Ono Anna</option>
+                  <option value="ryan">Ryan</option>
+                  <option value="serena">Serena</option>
+                  <option value="sohee">Sohee</option>
+                  <option value="uncle_fu">Uncle Fu</option>
+                  <option value="vivian">Vivian</option>
+                </select>
+              </div>
+              <div class="settings-field">
+                <label for="settings-breeze-speed">Speed</label>
+                <input type="number" id="settings-breeze-speed" data-setting="breeze_speed" data-type="number"
+                       min="0.1" max="4" step="0.05" />
+              </div>
+              <div class="settings-field">
+                <label for="settings-breeze-cfg-scale">CFG Scale</label>
+                <input type="number" id="settings-breeze-cfg-scale" data-setting="breeze_cfg_scale" data-type="number"
+                       min="1.0" max="10.0" step="0.5" />
+              </div>
+              <div class="settings-field">
+                <label for="settings-breeze-ref-audio">Reference Audio (optional)</label>
+                <input type="text" id="settings-breeze-ref-audio" data-setting="breeze_ref_audio"
+                       autocomplete="off" spellcheck="false" placeholder="Path to reference audio file" />
+              </div>
+              <div class="settings-field">
+                <label for="settings-breeze-ref-text">Reference Text (optional)</label>
+                <input type="text" id="settings-breeze-ref-text" data-setting="breeze_ref_text"
+                       autocomplete="off" spellcheck="false" placeholder="Transcript of reference audio" />
+              </div>
+              <div class="settings-field">
+                <label for="settings-breeze-instruction">Instruction (optional)</label>
+                <input type="text" id="settings-breeze-instruction" data-setting="breeze_instruction"
+                       autocomplete="off" spellcheck="false" placeholder="Style instruction for generation" />
+              </div>
+          </div>
+    </div>
     <div class="settings-card">
       <h3>Avatar</h3>
       <p class="settings-note">The VRM model shown on the AI tab. Changing it previews immediately; press Save All to keep it. Uploaded models are stored with your settings, so they survive updates. For lip-sync a model needs the standard <code>aa/ih/ou/ee/oh</code> mouth shapes — see <code>static/models/README.md</code>.</p>

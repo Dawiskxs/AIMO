@@ -527,12 +527,14 @@ function wireSettingsEvents() {
   const ttsBackendSelect = $settings('settings-tts-backend');
   const kokoroFields = $settings('settings-kokoro-fields');
   const piperFields = $settings('settings-piper-fields');
+  const breezeFields = $settings('settings-breeze-fields');
 
   function updateTtsFields() {
-    if (!ttsBackendSelect || !kokoroFields || !piperFields) return;
+    if (!ttsBackendSelect || !kokoroFields || !piperFields || !breezeFields) return;
     const backend = ttsBackendSelect.value;
     kokoroFields.style.display = backend === 'kokoro' ? 'grid' : 'none';
     piperFields.style.display = backend === 'piper' ? 'grid' : 'none';
+    breezeFields.style.display = backend === 'breeze' ? 'grid' : 'none';
   }
 
   if (ttsBackendSelect) {

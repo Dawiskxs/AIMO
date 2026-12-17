@@ -255,6 +255,19 @@ PIPER_SENTENCE_SILENCE = float(os.getenv("PIPER_SENTENCE_SILENCE", "0.2"))
 # Directory where Piper model files (.onnx, .onnx.json) are stored
 PIPER_MODELS_DIR = DATA_DIR / "models" / "piper"
 
+# ── Breeze TTS (Qwen-TTS) ────────────────────────────────────────────────────
+BREEZE_MODEL_DIR = os.getenv("BREEZE_MODEL_DIR", str(DATA_DIR / "models" / "breeze"))
+BREEZE_VOICE = os.getenv("BREEZE_VOICE", "default")
+BREEZE_SPEED = float(os.getenv("BREEZE_SPEED", "1.0"))
+BREEZE_CFG_SCALE = float(os.getenv("BREEZE_CFG_SCALE", "4.0"))
+BREEZE_REF_AUDIO = os.getenv("BREEZE_REF_AUDIO", "")
+BREEZE_REF_TEXT = os.getenv("BREEZE_REF_TEXT", "")
+BREEZE_INSTRUCTION = os.getenv("BREEZE_INSTRUCTION", "")
+BREEZE_LANGUAGES = {"en", "zh"}
+
+# Directory where Breeze model files are stored
+BREEZE_MODEL_DIR = Path(BREEZE_MODEL_DIR)
+
 # ── RVC voice conversion (post-Kokoro) ───────────────────────────────────────
 # Applio runs in its own venv (numpy 2.x, faiss, torchcrepe) which conflicts
 # with this app's environment, so conversion happens in a persistent worker

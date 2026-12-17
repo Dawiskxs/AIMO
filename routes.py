@@ -74,6 +74,7 @@ PLAIN_SETTING_KEYS = (
     "low_watermark", "high_watermark", "generator_sleep",
     "kokoro_voice", "kokoro_speed", "kokoro_device",
     "piper_voice", "piper_speed", "piper_noise_scale", "piper_noise_w", "piper_sentence_silence",
+    "breeze_voice", "breeze_speed", "breeze_cfg_scale", "breeze_ref_audio", "breeze_ref_text", "breeze_instruction",
     "rvc_enabled", "rvc_pitch", "rvc_index_rate",
     "avatar_model",
     "device_ws_url", "ossm_ble_address", "coyote_ble_name",

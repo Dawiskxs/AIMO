@@ -47,6 +47,13 @@ from config import (
     PIPER_SENTENCE_SILENCE,
     PIPER_SPEED,
     PIPER_VOICE,
+    BREEZE_VOICE,
+    BREEZE_SPEED,
+    BREEZE_CFG_SCALE,
+    BREEZE_REF_AUDIO,
+    BREEZE_REF_TEXT,
+    BREEZE_INSTRUCTION,
+    BREEZE_LANGUAGES,
     RVC_ENABLED,
     RVC_INDEX_RATE,
     RVC_PITCH,
@@ -102,7 +109,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "high_watermark": HIGH_WATERMARK,
     "generator_sleep": GENERATOR_SLEEP,
     # ── Text-to-speech ─────────────────────────────────────────────────────
-        "tts_backend": "kokoro",          # "kokoro" | "piper"
+        "tts_backend": "kokoro",          # "kokoro" | "piper" | "breeze"
     "language": "en",                # dynamically validated against get_supported_languages()
     "kokoro_voice": KOKORO_VOICE,
     "kokoro_speed": KOKORO_SPEED,
@@ -112,6 +119,13 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "piper_noise_scale": PIPER_NOISE_SCALE,
         "piper_noise_w": PIPER_NOISE_W,
         "piper_sentence_silence": PIPER_SENTENCE_SILENCE,
+    # Breeze TTS (Qwen-TTS) settings
+        "breeze_voice": BREEZE_VOICE,
+        "breeze_speed": BREEZE_SPEED,
+        "breeze_cfg_scale": BREEZE_CFG_SCALE,
+        "breeze_ref_audio": BREEZE_REF_AUDIO,
+        "breeze_ref_text": BREEZE_REF_TEXT,
+        "breeze_instruction": BREEZE_INSTRUCTION,
     # RVC re-timbres Kokoro output into the target voice.  Frame-synchronous,
     # so word timings and visemes are unaffected.
     "rvc_enabled": RVC_ENABLED,
@@ -248,7 +262,7 @@ def _normalize_settings(settings: dict[str, Any]) -> dict[str, Any]:
 
     # Text-to-speech
     settings["tts_backend"] = _as_clean_text(settings.get("tts_backend")).lower() or d["tts_backend"]
-    if settings["tts_backend"] not in ("kokoro", "piper"):
+    if settings["tts_backend"] not in ("kokoro", "piper", "breeze"):
         settings["tts_backend"] = d["tts_backend"]
     settings["kokoro_voice"] = _as_clean_text(settings.get("kokoro_voice")) or d["kokoro_voice"]
     settings["kokoro_speed"] = _as_float(settings.get("kokoro_speed"), d["kokoro_speed"], 0.1, 4.0)
@@ -259,6 +273,12 @@ def _normalize_settings(settings: dict[str, Any]) -> dict[str, Any]:
     settings["piper_noise_scale"] = _as_float(settings.get("piper_noise_scale"), d["piper_noise_scale"], 0.0, 2.0)
     settings["piper_noise_w"] = _as_float(settings.get("piper_noise_w"), d["piper_noise_w"], 0.0, 2.0)
     settings["piper_sentence_silence"] = _as_float(settings.get("piper_sentence_silence"), d["piper_sentence_silence"], 0.0, 5.0)
+    settings["breeze_voice"] = _as_clean_text(settings.get("breeze_voice")) or d["breeze_voice"]
+    settings["breeze_speed"] = _as_float(settings.get("breeze_speed"), d["breeze_speed"], 0.1, 4.0)
+    settings["breeze_cfg_scale"] = _as_float(settings.get("breeze_cfg_scale"), d["breeze_cfg_scale"], 1.0, 10.0)
+    settings["breeze_ref_audio"] = _as_clean_text(settings.get("breeze_ref_audio")) or d["breeze_ref_audio"]
+    settings["breeze_ref_text"] = _as_clean_text(settings.get("breeze_ref_text")) or d["breeze_ref_text"]
+    settings["breeze_instruction"] = _as_clean_text(settings.get("breeze_instruction")) or d["breeze_instruction"]
 
     supported_languages = get_supported_languages()
     lang = _as_clean_text(settings.get("language")).lower()
