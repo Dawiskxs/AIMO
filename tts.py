@@ -870,6 +870,24 @@ def _synthesize_breeze(text: str, voice: str | None = None, speed: float | None 
             "pt": "portuguese",
             "ru": "russian",
             "es": "spanish",
+            "cs": "english",   # Czech - fallback to English (not natively supported)
+            "pl": "english",   # Polish - fallback to English
+            "nl": "english",   # Dutch - fallback to English
+            "tr": "english",   # Turkish - fallback to English
+            "ar": "english",   # Arabic - fallback to English
+            "hi": "english",   # Hindi - fallback to English
+            "th": "english",   # Thai - fallback to English
+            "vi": "english",   # Vietnamese - fallback to English
+            "id": "english",   # Indonesian - fallback to English
+            "sv": "english",   # Swedish - fallback to English
+            "da": "english",   # Danish - fallback to English
+            "fi": "english",   # Finnish - fallback to English
+            "no": "english",   # Norwegian - fallback to English
+            "hu": "english",   # Hungarian - fallback to English
+            "ro": "english",   # Romanian - fallback to English
+            "el": "english",   # Greek - fallback to English
+            "he": "english",   # Hebrew - fallback to English
+            "auto": "english", # Auto-detection defaults to English
         }
     lang = lang_map.get(language, "english")
 
