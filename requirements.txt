@@ -1,4 +1,4 @@
-# Core dependencies — these are bundled into the prebuilt binaries.
+# Core dependencies — bundled into the prebuilt binaries.
 Flask
 google-genai
 websockets
@@ -7,6 +7,18 @@ pyserial
 # Coyote BLE device support (small, kept in the binary).
 bleak
 
-# Text-to-speech (Kokoro) is NOT listed here: it pulls in PyTorch and is too
-# large to bundle, so it is shipped separately. To enable TTS, run from source
-# and also install the extras:  pip install -r requirements-tts.txt
+# Text-to-speech dependencies (Kokoro, Piper, Breeze) — bundled in prebuilt binaries via PyInstaller.
+# These are also listed in requirements-tts.txt for running from source.
+kokoro
+misaki[en]
+piper
+qwen-tts
+soundfile
+numpy
+torch
+torchaudio
+transformers
+huggingface_hub
+tokenizers
+safetensors
+onnxruntime

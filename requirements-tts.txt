@@ -1,7 +1,7 @@
-# Optional text-to-speech extras (Kokoro).
+# Text-to-speech dependencies (Kokoro, Piper, Breeze).
 #
-# These are NOT bundled in the prebuilt binaries because Kokoro pulls in PyTorch,
-# which is too large to ship. To enable local TTS, run AIMO from source and:
+# These ARE bundled in the prebuilt PyInstaller binaries (aimo.spec includes them).
+# Install these only when running from source:
 #
 #     pip install -r requirements.txt
 #     pip install -r requirements-tts.txt
@@ -11,5 +11,14 @@
 #     pip install torch --index-url https://download.pytorch.org/whl/cpu
 kokoro
 misaki[en]
+piper
+qwen-tts
 soundfile
 numpy
+torch
+torchaudio
+transformers
+huggingface_hub
+tokenizers
+safetensors
+onnxruntime
