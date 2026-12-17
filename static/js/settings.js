@@ -543,6 +543,106 @@ function wireSettingsEvents() {
     updateTtsFields();
   }
 
+    // Language mismatch warning for TTS voice selection
+    const languageSelect = $settings('settings-language');
+    const kokoroVoiceInput = $settings('settings-kokoro-voice');
+    const piperVoiceSelect = $settings('settings-piper-voice');
+    const breezeVoiceSelect = $settings('settings-breeze-voice');
+
+    // Language code mapping for voice options (data-lang attributes)
+    const voiceLangMap = {};
+    if (piperVoiceSelect) {
+      Array.from(piperVoiceSelect.options).forEach(opt => {
+        if (opt.dataset.lang) voiceLangMap[opt.value] = opt.dataset.lang;
+      });
+    }
+    if (kokoroVoiceInput) {
+      // Kokoro voices use language-specific voice names (e.g., af_heart=en, cf_czech=cs)
+      // We'll infer from voice name prefix
+    }
+    if (breezeVoiceSelect) {
+      Array.from(breezeVoiceSelect.options).forEach(opt => {
+        if (opt.dataset.lang) voiceLangMap[opt.value] = opt.dataset.lang;
+      });
+    }
+
+    function checkLanguageVoiceMatch() {
+      if (!languageSelect) return;
+      const currentLang = languageSelect.value;
+      let selectedVoice = null;
+      let voiceLang = null;
+
+      // Get current backend
+      const backend = ttsBackendSelect ? ttsBackendSelect.value : 'kokoro';
+
+      if (backend === 'kokoro' && kokoroVoiceInput) {
+        const voice = kokoroVoiceInput.value;
+        // Kokoro voices: af_heart=en, cf_czech=cs, etc.
+        if (voice.includes('_')) {
+          const prefix = voice.split('_')[0].toLowerCase();
+          const langMap = {'af': 'en', 'am': 'en', 'bf': 'en', 'bm': 'en', 'cf': 'cs', 'df': 'de', 'ef': 'es', 'ff': 'fr', 'gf': 'en', 'hf': 'hi', 'if': 'it', 'jf': 'ja', 'kf': 'ko', 'pf': 'pt', 'rf': 'ru', 'sf': 'es', 'tf': 'tr', 'vf': 'vi', 'zf': 'zh', 'zm': 'zh'};
+          return voiceLangMap[voice.split('_')[0].toLowerCase()] || 'en';
+        }
+      } else if (backend === 'piper' && piperVoiceSelect) {
+        const voice = piperVoiceSelect.value;
+        if (voice && voiceLangMap[voice]) return voiceLangMap[voice];
+      } else if (backend === 'breeze' && breezeVoiceSelect) {
+        const voice = breezeVoiceSelect.value;
+        if (voice && voiceLangMap[voice]) return voiceLangMap[voice];
+      }
+      return 'en';
+    }
+
+    function checkAndWarnLanguageMismatch() {
+      if (!languageSelect) return;
+      const currentLang = languageSelect.value;
+      const voiceLang = checkLanguageVoiceMatch();
+      if (voiceLang && voiceLang !== currentLang) {
+        // Show warning
+        const warningId = 'language-voice-mismatch-warning';
+        let warningEl = document.getElementById(warningId);
+        if (!warningEl) {
+          warningEl = document.createElement('div');
+          warningEl.id = warningId;
+          warningEl.className = 'settings-warning';
+          warningEl.style.cssText = 'color: #ffaa00; font-size: 0.85em; margin-top: 4px; padding: 8px; background: #332200; border-radius: 4px; border: 1px solid #ffaa00;';
+          // Insert after the language select
+          languageSelect.parentElement.appendChild(warningEl);
+        }
+        warningEl.innerHTML = '⚠️ Voice language (' + voiceLang + ') does not match selected language (' + currentLang + '). This may produce unexpected results. Settings will still save.';
+        warningEl.style.display = 'block';
+      } else {
+        // Hide warning
+        const warningEl = document.getElementById('language-voice-mismatch-warning');
+        if (warningEl) warningEl.style.display = 'none';
+      }
+    }
+
+    // Check on language change
+    if (languageSelect) {
+      languageSelect.addEventListener('change', checkAndWarnLanguageMismatch);
+    }
+
+    // Check on voice changes
+    if (kokoroVoiceInput) {
+      kokoroVoiceInput.addEventListener('input', checkAndWarnLanguageMismatch);
+      kokoroVoiceInput.addEventListener('change', checkAndWarnLanguageMismatch);
+    }
+    if (piperVoiceSelect) {
+      piperVoiceSelect.addEventListener('change', checkAndWarnLanguageMismatch);
+    }
+    if (breezeVoiceSelect) {
+      breezeVoiceSelect.addEventListener('change', checkAndWarnLanguageMismatch);
+    }
+
+    // Also check when TTS backend changes
+    if (ttsBackendSelect) {
+      ttsBackendSelect.addEventListener('change', checkAndWarnLanguageMismatch);
+    }
+
+    // Initial check
+    checkAndWarnLanguageMismatch();
+
   // Piper voice model download
   const piperVoiceSelect = $settings('settings-piper-voice');
   const piperDownloadBtn = $settings('settings-piper-download');
