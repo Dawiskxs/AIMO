@@ -546,19 +546,14 @@ function wireSettingsEvents() {
     // Language mismatch warning for TTS voice selection
     const languageSelect = $settings('settings-language');
     const kokoroVoiceInput = $settings('settings-kokoro-voice');
-    const piperVoiceSelect = $settings('settings-piper-voice');
     const breezeVoiceSelect = $settings('settings-breeze-voice');
 
     // Language code mapping for voice options (data-lang attributes)
     const voiceLangMap = {};
-    if (piperVoiceSelect) {
-      Array.from(piperVoiceSelect.options).forEach(opt => {
-        if (opt.dataset.lang) voiceLangMap[opt.value] = opt.dataset.lang;
-      });
-    }
-    if (kokoroVoiceInput) {
-      // Kokoro voices use language-specific voice names (e.g., af_heart=en, cf_czech=cs)
-      // We'll infer from voice name prefix
+        if (piperVoiceSelect) {
+          Array.from(piperVoiceSelect.options).forEach(opt => {
+            if (opt.dataset.lang) voiceLangMap[opt.value] = opt.dataset.lang;
+          });
     }
     if (breezeVoiceSelect) {
       Array.from(breezeVoiceSelect.options).forEach(opt => {
