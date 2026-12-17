@@ -1,0 +1,13 @@
+{
+  "intents": [
+    "stop"
+  ],
+  "patterns": [
+    "stop",
+    "halt",
+    "quit",
+    "cancel",
+    "abort",
+    "end"
+  ]
+}
